@@ -18,7 +18,7 @@ android {
         versionCode = 13
         versionName = "1.3.0"
         buildConfigField("int", "API_ID", local.getProperty("api_id", "0").trim())
-        buildConfigField("String", "API_HASH", "\"\${local.getProperty("api_hash", "").trim()}\"")
+        buildConfigField("String", "API_HASH", "\"${local.getProperty("api_hash", "").trim()}\"")
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

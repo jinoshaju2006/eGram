@@ -25,3 +25,5 @@ For GitHub Actions, add repository Actions secrets named `API_ID` and `API_HASH`
 Run the **Build eGram APK** workflow from the Actions tab. The debug APK is uploaded as the `eGram-apk` artifact.
 
 This is an initial sign-in milestone, not the complete video player app.
+
+APK builds are triggered automatically when changes are pushed to `main`.

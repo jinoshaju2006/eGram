@@ -170,7 +170,7 @@ jobs:
           }, Modifier.fillMaxSize().background(Color.Black))
           if (error.isNotEmpty()) androidx.compose.material3.Text(error, color = Color.Red)
           }
-""")
+          """)
 
           p = Path("app/src/main/java/com/evo/egram/Chats.kt")
           s = p.read_text()
@@ -216,7 +216,7 @@ jobs:
           }
           }
 
-"""
+          """
           if marker not in s:
               raise SystemExit("Could not find chat card insertion point")
           s = s.replace(marker, avatar + marker, 1)

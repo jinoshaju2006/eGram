@@ -22,6 +22,13 @@ jobs:
             exit 1
           fi
 
+      - name: Inspect app source for playback, downloads and chat icons
+        run: |
+          for f in app/src/main/java/com/evo/egram/{Player,Chats,Data,TdAuth}.kt; do
+            echo "===== $f ====="
+            if [ -f "$f" ]; then sed -n '1,260p' "$f"; else echo "MISSING"; fi
+          done
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:

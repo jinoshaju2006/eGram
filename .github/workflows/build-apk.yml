@@ -22,12 +22,210 @@ jobs:
             exit 1
           fi
 
-      - name: Inspect app source for playback, downloads and chat icons
+      - name: Fix streaming, downloads and chat avatars
         run: |
-          for f in app/src/main/java/com/evo/egram/{Player,Chats,Data,TdAuth}.kt; do
-            echo "===== $f ====="
-            if [ -f "$f" ]; then sed -n '1,260p' "$f"; else echo "MISSING"; fi
-          done
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/java/com/evo/egram/Player.kt")
+          p.write_text("""package com.evo.egram
+
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.drinkless.tdlib.TdApi
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.io.RandomAccessFile
+
+private class TdSource(private val video: Video) : BaseDataSource(true) {
+    private var position = 0L
+    private var left = Long.MAX_VALUE
+    private var uri: Uri? = null
+    private var file: RandomAccessFile? = null
+    private var path = ""
+
+    private fun ask(q: TdApi.Function<*>): TdApi.Object = runBlocking { TdAuth.request(q) }
+        .also { if (it is TdApi.Error) throw IOException(it.message) }
+
+    override fun open(spec: DataSpec): Long {
+        uri = spec.uri
+        position = spec.position
+        left = if (spec.length != C.LENGTH_UNSET.toLong()) spec.length else Long.MAX_VALUE
+        transferInitializing(spec)
+        ask(TdApi.DownloadFile(video.fileId, 32, 0, 0, false))
+        transferStarted(spec)
+        return if (left == Long.MAX_VALUE) C.LENGTH_UNSET.toLong() else left
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (left <= 0) return C.RESULT_END_OF_INPUT
+        try {
+            var waited = 0
+            while (true) {
+                val f = ask(TdApi.GetFile(video.fileId)) as? TdApi.File
+                    ?: throw IOException("Telegram file information unavailable")
+                val local = f.local
+                if (local.path.isNotEmpty() && local.path != path) {
+                    file?.close()
+                    file = RandomAccessFile(local.path, "r")
+                    path = local.path
+                }
+                val available = local.downloadedSize.toLong()
+                if (file != null && position < available) {
+                    file!!.seek(position)
+                    val wanted = minOf(length.toLong(), available - position, left).toInt()
+                    val n = file!!.read(buffer, offset, wanted)
+                    if (n > 0) {
+                        position += n
+                        if (left != Long.MAX_VALUE) left -= n
+                        bytesTransferred(n)
+                        return n
+                    }
+                }
+                if (local.isDownloadingCompleted && position >= f.size) return C.RESULT_END_OF_INPUT
+                if (!local.isDownloadingActive && !local.isDownloadingCompleted) {
+                    ask(TdApi.DownloadFile(video.fileId, 32, 0, 0, false))
+                }
+                Thread.sleep(150)
+                if (++waited > 1200) throw IOException("Telegram download timed out. Check your connection.")
+            }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException("Playback interrupted")
+        }
+    }
+
+    override fun getUri() = uri
+    override fun close() {
+        file?.close()
+        file = null
+        path = ""
+        if (uri != null) { uri = null; transferEnded() }
+    }
+}
+
+@Composable
+fun PlayerScreen(video: Video) {
+    val context = LocalContext.current
+    var error by remember { mutableStateOf("") }
+    val player = remember {
+        Store.add("recent", video.key)
+        Store.add("cache", video.key)
+        ExoPlayer.Builder(context).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build().apply {
+            trackSelectionParameters = trackSelectionParameters.buildUpon()
+                .setPreferredTextLanguage("en")
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !Store.subtitles).build()
+            setMediaSource(ProgressiveMediaSource.Factory(DataSource.Factory { TdSource(video) })
+                .createMediaSource(MediaItem.fromUri("tdlib://${video.fileId}")))
+            addListener(object : Player.Listener {
+                override fun onPlayerError(e: PlaybackException) { error = "Cannot play: ${e.errorCodeName}" }
+            })
+            seekTo(Store.position(video.key))
+            prepare()
+            play()
+        }
+    }
+    fun save() {
+        val done = player.duration > 0 && player.currentPosition > player.duration * 95 / 100
+        Store.setPosition(video.key, if (done) 0 else player.currentPosition)
+    }
+    LaunchedEffect(Unit) { while (true) { delay(5000); save() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { player.pause() }
+    DisposableEffect(Unit) {
+        onDispose {
+            save()
+            player.release()
+            if (video.key in Store.list("dl")) TdAuth.send(TdApi.DownloadFile(video.fileId, 32, 0, 0, false))
+            else TdAuth.send(TdApi.CancelDownloadFile(video.fileId, false))
+        }
+    }
+    AndroidView({
+        PlayerView(it).apply {
+            this.player = player
+            keepScreenOn = true
+            setShowSubtitleButton(true)
+            subtitleView?.setFractionalTextSize(0.0533f * Store.subtitleScale)
+            post { requestFocus() }
+        }
+    }, Modifier.fillMaxSize().background(Color.Black))
+    if (error.isNotEmpty()) androidx.compose.material3.Text(error, color = Color.Red)
+}
+""")
+
+          p = Path("app/src/main/java/com/evo/egram/Chats.kt")
+          s = p.read_text()
+          s = s.replace("import androidx.compose.foundation.*", "import android.graphics.BitmapFactory\nimport java.io.File\nimport androidx.compose.foundation.*")
+          s = s.replace("import androidx.compose.ui.graphics.Brush", "import androidx.compose.ui.graphics.asImageBitmap\nimport androidx.compose.ui.graphics.Brush")
+          s = s.replace('''                                        Glass(c.title.ifBlank { "Deleted account" }) { open(Screen.Videos(c.id, c.title)) }''', '''                                        ChatRow(c) { open(Screen.Videos(c.id, c.title)) }''')
+          marker = "@Composable\nprivate fun Glass("
+          avatar = """@Composable
+private fun ChatRow(chat: TdApi.Chat, onClick: () -> Unit) {
+    val photo = chat.photo?.small
+    var path by remember(chat.id) { mutableStateOf(photo?.local?.path.orEmpty()) }
+    LaunchedEffect(chat.id, photo?.id) {
+        if (photo != null) {
+            if (path.isEmpty() || !File(path).exists()) {
+                TdAuth.send(TdApi.DownloadFile(photo.id, 16, 0, 0, false))
+                repeat(40) {
+                    val current = (TdAuth.request(TdApi.GetFile(photo.id)) as? TdApi.File)?.local?.path.orEmpty()
+                    if (current.isNotEmpty() && File(current).exists()) { path = current; return@repeat }
+                    delay(250)
+                }
+            }
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth().background(Color.White.copy(alpha = .07f), RoundedCornerShape(20.dp))
+            .border(1.dp, Color.White.copy(alpha = .16f), RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick).padding(12.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+    ) {
+        val bitmap = remember(path) { if (path.isNotEmpty() && File(path).exists()) BitmapFactory.decodeFile(path)?.asImageBitmap() else null }
+        if (bitmap != null) {
+            Image(bitmap, contentDescription = "Chat photo", modifier = Modifier.size(48.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+        } else {
+            Box(Modifier.size(48.dp).background(Color(0xFF2F7BFF), RoundedCornerShape(24.dp)), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                Text(chat.title.take(1).uppercase(), color = Color.White)
+            }
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(chat.title.ifBlank { "Deleted account" })
+            Text(if (chat.type is TdApi.ChatTypeSupergroup) "Group / channel" else "Chat", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+"""
+          if marker not in s:
+              raise SystemExit("Could not find chat card insertion point")
+          s = s.replace(marker, avatar + marker, 1)
+          p.write_text(s)
+
+          p = Path("app/src/main/java/com/evo/egram/Chats.kt")
+          s = p.read_text().replace('''                    TdAuth.send(TdApi.DeleteFile(v.fileId))''','''                    TdAuth.send(TdApi.CancelDownloadFile(v.fileId, false))''')
+          p.write_text(s)
+          PY
 
       - name: Set up Java
         uses: actions/setup-java@v4

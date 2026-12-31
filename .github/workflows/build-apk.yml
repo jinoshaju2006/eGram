@@ -13,6 +13,15 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Apply uploaded full source archive
+        run: |
+          if [ -f eGram-step1.zip ]; then
+            unzip -oq eGram-step1.zip -d .
+          else
+            echo "::error::Upload the full source archive as eGram-step1.zip in the repository root."
+            exit 1
+          fi
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:

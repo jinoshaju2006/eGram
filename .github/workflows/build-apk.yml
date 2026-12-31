@@ -1,0 +1,60 @@
+name: Build eGram APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Validate API credentials
+        env:
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+        run: |
+          test -n "$API_ID" || { echo "::error::Add API_ID in Settings > Secrets and variables > Actions."; exit 1; }
+          test -n "$API_HASH" || { echo "::error::Add API_HASH in Settings > Secrets and variables > Actions."; exit 1; }
+
+      - name: Download and verify TDLib
+        run: |
+          curl --fail --location --retry 3 -o tdlib.zip https://github.com/CodexofLost/tdlib-packed/releases/download/v1.8.67/tdlib-v1.8.67.zip
+          echo "1050f0311eb4a6e0edd417612f6787707e7bb917632b1b7527ea648d331bcb4f  tdlib.zip" | sha256sum --check -
+          mkdir tdlib
+          unzip -q tdlib.zip -d tdlib
+          test -d tdlib/libs || { echo "::error::TDLib archive has no libs directory."; find tdlib -maxdepth 3 -type d; exit 1; }
+          test -d tdlib/java || { echo "::error::TDLib archive has no java directory."; find tdlib -maxdepth 3 -type d; exit 1; }
+          mkdir -p app/src/main/jniLibs
+          cp -R tdlib/libs/. app/src/main/jniLibs/
+          cp -R tdlib/java/. app/src/main/java/
+
+      - name: Create local properties from Actions secrets
+        env:
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+        run: |
+          printf 'api_id=%s\napi_hash=%s\n' "$API_ID" "$API_HASH" > local.properties
+
+      - name: Build debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: eGram-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
